@@ -149,6 +149,9 @@ class ExtractiveSummarizer:
         except nx.PowerIterationFailedConvergence:
             logger.warning("PageRank did not converge. Using uniform scores.")
             n = graph.number_of_nodes()
+            if n == 0:
+                logger.warning("Graph has no nodes. Returning empty scores.")
+                return {}
             return {i: 1.0 / n for i in range(n)}
 
     def summarize(self, text: str, num_sentences: Optional[int] = None) -> str:

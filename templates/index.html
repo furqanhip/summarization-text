@@ -184,7 +184,7 @@
             <div class="flex border-b border-dark-200 mb-6">
                 <button onclick="switchTab('upload')" id="tab-upload"
                     class="tab-btn px-5 py-3 text-sm font-medium border-b-2 border-dark-900 text-dark-900 flex items-center gap-2">
-                    <i data-lucide="upload" class="w-4 h-4"></i> Upload CSV
+                    <i data-lucide="upload" class="w-4 h-4"></i> Upload Dokumen
                 </button>
                 <button onclick="switchTab('manual')" id="tab-manual"
                     class="tab-btn px-5 py-3 text-sm font-medium border-b-2 border-transparent text-dark-400 hover:text-dark-600 flex items-center gap-2">
@@ -199,21 +199,21 @@
                      ondrop="handleDrop(event)" ondragover="handleDragOver(event)" ondragleave="handleDragLeave(event)"
                      onclick="document.getElementById('file-input').click()">
                     <i data-lucide="upload-cloud" class="w-12 h-12 mx-auto text-dark-400 mb-4"></i>
-                    <p class="font-medium mb-1">Drag & drop file CSV di sini</p>
+                    <p class="font-medium mb-1">Drag & drop file dokumen di sini</p>
                     <p class="text-dark-400 text-sm">atau klik untuk browse file</p>
-                    <p class="text-dark-300 text-xs mt-2">Format: CSV dengan kolom <code class="bg-dark-100 px-1 rounded">full_text</code> dan <code class="bg-dark-100 px-1 rounded">summary</code></p>
-                    <input type="file" id="file-input" accept=".csv,.json" class="hidden" onchange="handleFileSelect(event)">
+                    <p class="text-dark-300 text-xs mt-2">Format: Word (.docx) atau PDF</p>
+                    <input type="file" id="file-input" accept=".docx,.pdf" class="hidden" onchange="handleFileSelect(event)">
                 </div>
                 <!-- Load Default Dataset -->
                 <div class="mt-4 text-center">
                     <button onclick="loadDefaultDataset()" id="btn-default"
                         class="text-sm text-dark-500 hover:text-dark-900 underline underline-offset-2 flex items-center gap-1 mx-auto">
-                        <i data-lucide="database" class="w-3.5 h-3.5"></i> Atau gunakan dataset contoh (dataset.csv)
+                        <i data-lucide="database" class="w-3.5 h-3.5"></i> Atau gunakan dataset contoh
                     </button>
                 </div>
                 <!-- File info -->
                 <div id="file-info" class="hidden mt-4 p-4 border border-dark-200 rounded-lg fade-in">
-                    <div class="flex items-center justify-between">
+                    <div class="flex items-center justify-between mb-4">
                         <div class="flex items-center gap-3">
                             <i data-lucide="file-spreadsheet" class="w-5 h-5 text-dark-600"></i>
                             <div>
@@ -224,6 +224,15 @@
                         <button onclick="clearFile()" class="text-dark-400 hover:text-dark-900">
                             <i data-lucide="x" class="w-4 h-4"></i>
                         </button>
+                    </div>
+                    <!-- Reference Summary Field -->
+                    <div class="mb-4 p-3 bg-dark-50 rounded-lg border border-dark-100">
+                        <label class="block text-xs font-medium text-dark-600 mb-2 flex items-center gap-1.5">
+                            <i data-lucide="bookmark" class="w-3.5 h-3.5"></i> Ringkasan Referensi (opsional)
+                        </label>
+                        <textarea id="upload-reference" rows="3" placeholder="Masukkan ringkasan/abstrak yang benar untuk evaluasi ROUGE..."
+                            class="w-full border border-dark-200 rounded-lg px-3 py-2 text-xs focus:outline-none focus:border-dark-900 resize-y"></textarea>
+                        <p class="text-[10px] text-dark-400 mt-1">Jika diisi, F1-score ROUGE akan ditampilkan setelah summarization selesai.</p>
                     </div>
                     <!-- Preview table -->
                     <div id="preview-table" class="mt-4 overflow-x-auto"></div>
@@ -314,6 +323,14 @@
                         <div class="skeleton w-1/2 h-4"></div>
                     </div>
                 </div>
+            </div>
+
+            <!-- Download PDF Button -->
+            <div class="flex justify-center mt-8">
+                <button id="btn-download-pdf" onclick="downloadPDF()" class="flex items-center gap-2 bg-gradient-to-r from-purple-600 to-purple-700 hover:from-purple-700 hover:to-purple-800 text-white px-6 py-3 rounded-lg font-medium transition-all shadow-md hover:shadow-lg" style="display: none;">
+                    <i data-lucide="download" class="w-5 h-5"></i>
+                    Download PDF
+                </button>
             </div>
         </section>
     </main>
@@ -816,6 +833,8 @@ let appState = {
     abstractive: [],
     currentStep: 0,
     fileLoaded: false,
+    docName: 'Hasil_Summarization',
+    evaluationData: null,
 };
 
 // =====================================================================
@@ -865,6 +884,7 @@ async function uploadFile(file) {
         appState.texts = data.texts;
         appState.summaries = data.summaries;
         appState.fileLoaded = true;
+        appState.docName = file.name.replace(/\.[^.]+$/, ''); // Remove file extension
 
         document.getElementById('file-name').textContent = file.name;
         document.getElementById('file-stats').textContent =
@@ -892,6 +912,7 @@ function clearFile() {
     appState.fileLoaded = false;
     document.getElementById('file-info').classList.add('hidden');
     document.getElementById('file-input').value = '';
+    document.getElementById('upload-reference').value = '';
 }
 
 async function loadDefaultDataset() {
@@ -908,6 +929,7 @@ async function loadDefaultDataset() {
         appState.texts = data.texts;
         appState.summaries = data.summaries;
         appState.fileLoaded = true;
+        appState.docName = 'dataset';
 
         document.getElementById('file-name').textContent = 'dataset.csv (default)';
         document.getElementById('file-stats').textContent =
@@ -946,7 +968,12 @@ async function startPipeline() {
         appState.summaries = ref ? [ref] : [];
     } else {
         if (!appState.fileLoaded || appState.texts.length === 0) {
-            showToast('Upload file CSV terlebih dahulu'); btn.disabled = false; return;
+            showToast('Upload dokumen Word atau PDF terlebih dahulu'); btn.disabled = false; return;
+        }
+        // Capture reference from upload-reference field
+        const uploadRef = document.getElementById('upload-reference').value.trim();
+        if (uploadRef) {
+            appState.summaries = [uploadRef];
         }
     }
 
@@ -979,10 +1006,13 @@ async function startPipeline() {
         completeStep(2);
 
         // STEP 3: Evaluation
-        if (appState.summaries.length > 0) {
+        // Use manual reference if provided, otherwise use extractive summary as reference
+        const references = appState.summaries.length > 0 ? appState.summaries : appState.extractive;
+        
+        if (references.length > 0) {
             activateStep(3);
             const evalData = await apiCall('/api/evaluate', {
-                references: appState.summaries,
+                references: references,
                 extractive_preds: appState.extractive.length ? appState.extractive : null,
                 abstractive_preds: appState.abstractive.length ? appState.abstractive : null,
             });
@@ -1223,23 +1253,70 @@ function switchSumDoc(idx) {
 function renderSumDocDetail(docIdx) {
     const data = window._sumData;
     const container = document.getElementById('sum-doc-content');
+    const extSum = data.extractive && data.extractive[docIdx];
+    const absSum = data.abstractive && data.abstractive[docIdx];
 
-    // ===== TABS for Extractive / Abstractive =====
-    let html = `
-    <div class="flex border-b border-dark-200 mb-6">
-        <button onclick="switchSumMethod('ext', ${docIdx})" id="sum-method-ext"
-            class="sum-method-tab px-5 py-3 text-sm font-medium border-b-2 border-dark-900 text-dark-900 flex items-center gap-2">
-            <i data-lucide="list-ordered" class="w-4 h-4"></i> Extractive
-            <span class="text-[10px] bg-dark-100 px-2 py-0.5 rounded-full text-dark-600 font-normal">TextRank + TF-IDF</span>
-        </button>
-        <button onclick="switchSumMethod('abs', ${docIdx})" id="sum-method-abs"
-            class="sum-method-tab px-5 py-3 text-sm font-medium border-b-2 border-transparent text-dark-400 hover:text-dark-600 flex items-center gap-2">
-            <i data-lucide="brain" class="w-4 h-4"></i> Abstractive
-            <span class="text-[10px] bg-dark-100 px-2 py-0.5 rounded-full text-dark-600 font-normal">mT5 XLSum</span>
-        </button>
-    </div>
-    <div id="sum-method-content-ext"></div>
-    <div id="sum-method-content-abs" class="hidden"></div>`;
+    // ===== FINAL SUMMARIES (Prominent Display) =====
+    let html = '';
+    
+    // Show both results side-by-side or stacked
+    html += `<div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">`;
+    
+    // Extractive Summary Paragraph
+    if (extSum) {
+        html += `
+        <div class="border border-emerald-200 bg-emerald-50 rounded-xl p-6">
+            <div class="flex items-center gap-2 mb-4 pb-4 border-b border-emerald-200">
+                <div class="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                    <i data-lucide="list-ordered" class="w-5 h-5"></i>
+                </div>
+                <div>
+                    <h3 class="font-semibold text-base text-emerald-900">Ringkasan Extractive</h3>
+                    <p class="text-xs text-emerald-700">TextRank + TF-IDF</p>
+                </div>
+            </div>
+            <p class="text-sm leading-relaxed text-emerald-950">${escapeHtml(extSum)}</p>
+        </div>`;
+    }
+    
+    // Abstractive Summary Paragraph
+    if (absSum) {
+        html += `
+        <div class="border border-blue-200 bg-blue-50 rounded-xl p-6">
+            <div class="flex items-center gap-2 mb-4 pb-4 border-b border-blue-200">
+                <div class="w-9 h-9 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center">
+                    <i data-lucide="brain" class="w-5 h-5"></i>
+                </div>
+                <div>
+                    <h3 class="font-semibold text-base text-blue-900">Ringkasan Abstractive</h3>
+                    <p class="text-xs text-blue-700">mT5 XLSum</p>
+                </div>
+            </div>
+            <p class="text-sm leading-relaxed text-blue-950">${escapeHtml(absSum)}</p>
+        </div>`;
+    }
+    
+    html += `</div>`;
+
+    // ===== TABS for Detailed Explanation =====
+    html += `
+    <div class="mt-10 pt-8 border-t border-dark-200">
+        <h3 class="text-sm font-semibold text-dark-600 mb-4">Penjelasan Detail Proses</h3>
+        <div class="flex border-b border-dark-200 mb-6">
+            <button onclick="switchSumMethod('ext', ${docIdx})" id="sum-method-ext"
+                class="sum-method-tab px-5 py-3 text-sm font-medium border-b-2 border-dark-900 text-dark-900 flex items-center gap-2">
+                <i data-lucide="list-ordered" class="w-4 h-4"></i> Extractive
+                <span class="text-[10px] bg-dark-100 px-2 py-0.5 rounded-full text-dark-600 font-normal">TextRank + TF-IDF</span>
+            </button>
+            <button onclick="switchSumMethod('abs', ${docIdx})" id="sum-method-abs"
+                class="sum-method-tab px-5 py-3 text-sm font-medium border-b-2 border-transparent text-dark-400 hover:text-dark-600 flex items-center gap-2">
+                <i data-lucide="brain" class="w-4 h-4"></i> Abstractive
+                <span class="text-[10px] bg-dark-100 px-2 py-0.5 rounded-full text-dark-600 font-normal">mT5 XLSum</span>
+            </button>
+        </div>
+        <div id="sum-method-content-ext"></div>
+        <div id="sum-method-content-abs" class="hidden"></div>
+    </div>`;
 
     container.innerHTML = html;
 
@@ -1467,6 +1544,89 @@ function renderEvaluation(data) {
 
     let html = '';
 
+    // ===== PROMINENT F1-SCORES DISPLAY =====
+    html += '<div class="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">';
+    
+    // Extractive F1-score card
+    if (hasExt) {
+        const avgF1Ext = (data.extractive_scores.rouge1.fmeasure + 
+                          data.extractive_scores.rouge2.fmeasure + 
+                          data.extractive_scores.rougeL.fmeasure) / 3;
+        html += `
+        <div class="border border-emerald-200 bg-emerald-50 rounded-xl p-6">
+            <div class="flex items-center gap-2 mb-4 pb-4 border-b border-emerald-200">
+                <div class="w-9 h-9 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center">
+                    <i data-lucide="list-ordered" class="w-5 h-5"></i>
+                </div>
+                <div>
+                    <h3 class="font-semibold text-base text-emerald-900">F1-Score Extractive</h3>
+                    <p class="text-xs text-emerald-700">Rata-rata ROUGE</p>
+                </div>
+            </div>
+            <div class="space-y-2">
+                <div class="flex justify-between items-center">
+                    <span class="text-xs font-medium text-emerald-800">Rata-rata</span>
+                    <span class="text-2xl font-bold text-emerald-900">${(avgF1Ext * 100).toFixed(2)}%</span>
+                </div>
+                <div class="space-y-1 text-xs">
+                    <div class="flex justify-between text-emerald-800">
+                        <span>ROUGE-1 F1:</span>
+                        <span class="font-mono font-semibold">${(data.extractive_scores.rouge1.fmeasure * 100).toFixed(2)}%</span>
+                    </div>
+                    <div class="flex justify-between text-emerald-800">
+                        <span>ROUGE-2 F1:</span>
+                        <span class="font-mono font-semibold">${(data.extractive_scores.rouge2.fmeasure * 100).toFixed(2)}%</span>
+                    </div>
+                    <div class="flex justify-between text-emerald-800">
+                        <span>ROUGE-L F1:</span>
+                        <span class="font-mono font-semibold">${(data.extractive_scores.rougeL.fmeasure * 100).toFixed(2)}%</span>
+                    </div>
+                </div>
+            </div>
+        </div>`;
+    }
+    
+    // Abstractive F1-score card
+    if (hasAbs) {
+        const avgF1Abs = (data.abstractive_scores.rouge1.fmeasure + 
+                          data.abstractive_scores.rouge2.fmeasure + 
+                          data.abstractive_scores.rougeL.fmeasure) / 3;
+        html += `
+        <div class="border border-blue-200 bg-blue-50 rounded-xl p-6">
+            <div class="flex items-center gap-2 mb-4 pb-4 border-b border-blue-200">
+                <div class="w-9 h-9 rounded-lg bg-blue-100 text-blue-700 flex items-center justify-center">
+                    <i data-lucide="brain" class="w-5 h-5"></i>
+                </div>
+                <div>
+                    <h3 class="font-semibold text-base text-blue-900">F1-Score Abstractive</h3>
+                    <p class="text-xs text-blue-700">Rata-rata ROUGE</p>
+                </div>
+            </div>
+            <div class="space-y-2">
+                <div class="flex justify-between items-center">
+                    <span class="text-xs font-medium text-blue-800">Rata-rata</span>
+                    <span class="text-2xl font-bold text-blue-900">${(avgF1Abs * 100).toFixed(2)}%</span>
+                </div>
+                <div class="space-y-1 text-xs">
+                    <div class="flex justify-between text-blue-800">
+                        <span>ROUGE-1 F1:</span>
+                        <span class="font-mono font-semibold">${(data.abstractive_scores.rouge1.fmeasure * 100).toFixed(2)}%</span>
+                    </div>
+                    <div class="flex justify-between text-blue-800">
+                        <span>ROUGE-2 F1:</span>
+                        <span class="font-mono font-semibold">${(data.abstractive_scores.rouge2.fmeasure * 100).toFixed(2)}%</span>
+                    </div>
+                    <div class="flex justify-between text-blue-800">
+                        <span>ROUGE-L F1:</span>
+                        <span class="font-mono font-semibold">${(data.abstractive_scores.rougeL.fmeasure * 100).toFixed(2)}%</span>
+                    </div>
+                </div>
+            </div>
+        </div>`;
+    }
+    
+    html += '</div>';
+
     // Best method badge
     if (data.best_method) {
         html += `<div class="flex justify-center mb-6">
@@ -1526,6 +1686,10 @@ function renderEvaluation(data) {
     container.innerHTML = html;
     container.classList.add('fade-in');
     lucide.createIcons();
+    
+    // Store evaluation data and show download button
+    appState.evaluationData = data;
+    document.getElementById('btn-download-pdf').style.display = 'inline-flex';
 }
 
 function buildRougeTable(data, metrics, labels, hasExt, hasAbs) {
@@ -1589,6 +1753,61 @@ function showToast(msg) {
     toast.classList.remove('hidden');
     clearTimeout(toast._timer);
     toast._timer = setTimeout(() => toast.classList.add('hidden'), 4000);
+}
+
+// =====================================================================
+// DOWNLOAD PDF
+// =====================================================================
+async function downloadPDF() {
+    try {
+        const btn = document.getElementById('btn-download-pdf');
+        const originalText = btn.innerHTML;
+        btn.innerHTML = '<i data-lucide="loader" class="w-5 h-5 animate-spin"></i> Generating...';
+        btn.disabled = true;
+
+        // Prepare data for PDF
+        const pdfData = {
+            doc_name: appState.docName || 'Hasil_Summarization',
+            extractive: appState.extractive && appState.extractive.length > 0 
+                ? appState.extractive.join('\n\n') 
+                : 'N/A',
+            abstractive: appState.abstractive && appState.abstractive.length > 0 
+                ? appState.abstractive.join('\n\n') 
+                : 'N/A',
+            evaluation: appState.evaluationData || null
+        };
+
+        // Send request to backend
+        const response = await fetch('/api/export-pdf', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(pdfData)
+        });
+
+        if (!response.ok) {
+            throw new Error('Failed to generate PDF');
+        }
+
+        // Download PDF
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `${pdfData.doc_name.replace(/\s+/g, '_')}_summarization.pdf`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        URL.revokeObjectURL(url);
+
+        showToast('✓ PDF downloaded successfully!');
+        btn.innerHTML = originalText;
+        btn.disabled = false;
+    } catch (err) {
+        showToast('✗ Failed to download PDF: ' + err.message);
+        const btn = document.getElementById('btn-download-pdf');
+        btn.innerHTML = '<i data-lucide="download" class="w-5 h-5"></i> Download PDF';
+        btn.disabled = false;
+    }
 }
 
 // Init icons

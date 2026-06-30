@@ -13,10 +13,18 @@ import logging
 import traceback
 import tempfile
 from typing import Dict, List, Optional
+from io import BytesIO
+from datetime import datetime
+from xml.sax.saxutils import escape
 
 import pandas as pd
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, render_template, request, jsonify, send_file
 from flask_cors import CORS
+from reportlab.lib.pagesizes import letter, A4
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import inch
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak, Table, TableStyle
+from reportlab.lib import colors
 
 import config
 from src.utils import set_seed
@@ -32,7 +40,7 @@ CORS(app)
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024  # 16MB max upload
 app.config["UPLOAD_FOLDER"] = tempfile.mkdtemp()
 
-ALLOWED_EXTENSIONS = {"csv", "json"}
+ALLOWED_EXTENSIONS = {"docx", "pdf"}
 
 set_seed(config.RANDOM_SEED)
 
@@ -66,8 +74,149 @@ def allowed_file(filename: str) -> bool:
     return "." in filename and filename.rsplit(".", 1)[1].lower() in ALLOWED_EXTENSIONS
 
 
-# =============================================================================
-# Routes
+def sanitize_text_for_pdf(text: str) -> str:
+    """Clean text for safe PDF rendering."""
+    if not text:
+        return ""
+    # Replace problematic characters
+    text = str(text)
+    # Replace newlines with <br/> for reportlab
+    text = text.replace('\r\n', '<br/>').replace('\n', '<br/>').replace('\r', '<br/>')
+    # Escape HTML special chars except our <br/>
+    text = text.replace('&', '&amp;').replace('<br/>', '|||BR|||')
+    text = text.replace('<', '&lt;').replace('>', '&gt;')
+    text = text.replace('|||BR|||', '<br/>')
+    return text
+
+
+def generate_summary_pdf(doc_name: str, extractive: str, abstractive: str, eval_data: Optional[Dict] = None) -> BytesIO:
+    """
+    Generate a PDF document with summarization results.
+    
+    Args:
+        doc_name: Document name/title
+        extractive: Extractive summary text
+        abstractive: Abstractive summary text
+        eval_data: Optional evaluation data with ROUGE scores
+    
+    Returns:
+        BytesIO object containing the PDF
+    """
+    try:
+        pdf_buffer = BytesIO()
+        doc = SimpleDocTemplate(pdf_buffer, pagesize=A4, topMargin=0.5*inch, bottomMargin=0.5*inch)
+        
+        # Define styles
+        styles = getSampleStyleSheet()
+        title_style = ParagraphStyle(
+            'CustomTitle',
+            parent=styles['Heading1'],
+            fontSize=16,
+            textColor=colors.HexColor('#1a202c'),
+            spaceAfter=6,
+            fontName='Helvetica-Bold'
+        )
+        
+        heading_style = ParagraphStyle(
+            'CustomHeading',
+            parent=styles['Heading2'],
+            fontSize=12,
+            textColor=colors.HexColor('#2d3748'),
+            spaceAfter=6,
+            fontName='Helvetica-Bold'
+        )
+        
+        body_style = ParagraphStyle(
+            'CustomBody',
+            parent=styles['BodyText'],
+            fontSize=10,
+            leading=14,
+            alignment=0,
+            textColor=colors.HexColor('#2d3748')
+        )
+        
+        # Content
+        content = []
+        
+        # Title
+        safe_doc_name = sanitize_text_for_pdf(doc_name)
+        content.append(Paragraph(f"Hasil Summarization: {safe_doc_name}", title_style))
+        content.append(Paragraph(f"Tanggal: {datetime.now().strftime('%d %B %Y | %H:%M:%S')}", styles['Normal']))
+        content.append(Spacer(1, 0.2*inch))
+        
+        # Extractive Section
+        content.append(Paragraph("EXTRACTIVE SUMMARIZATION", heading_style))
+        if extractive and extractive.strip() and extractive != 'N/A':
+            safe_extractive = sanitize_text_for_pdf(extractive)
+            content.append(Paragraph(safe_extractive, body_style))
+        else:
+            content.append(Paragraph("Tidak ada hasil", body_style))
+        content.append(Spacer(1, 0.2*inch))
+        
+        # Abstractive Section
+        content.append(Paragraph("ABSTRACTIVE SUMMARIZATION", heading_style))
+        if abstractive and abstractive.strip() and abstractive != 'N/A':
+            safe_abstractive = sanitize_text_for_pdf(abstractive)
+            content.append(Paragraph(safe_abstractive, body_style))
+        else:
+            content.append(Paragraph("Tidak ada hasil", body_style))
+        content.append(Spacer(1, 0.2*inch))
+        
+        # Evaluation Section
+        if eval_data and isinstance(eval_data, dict):
+            content.append(Paragraph("ROUGE EVALUATION", heading_style))
+            
+            # F1-Scores Summary
+            ext_scores = eval_data.get('extractive_scores', {})
+            abs_scores = eval_data.get('abstractive_scores', {})
+            
+            if ext_scores and abs_scores:
+                # Calculate averages
+                ext_avg = (ext_scores.get('rouge1', {}).get('fmeasure', 0) +
+                          ext_scores.get('rouge2', {}).get('fmeasure', 0) +
+                          ext_scores.get('rougeL', {}).get('fmeasure', 0)) / 3
+                abs_avg = (abs_scores.get('rouge1', {}).get('fmeasure', 0) +
+                          abs_scores.get('rouge2', {}).get('fmeasure', 0) +
+                          abs_scores.get('rougeL', {}).get('fmeasure', 0)) / 3
+                
+                # F1-Score table
+                table_data = [
+                    ['Metrik', 'Extractive F1', 'Abstractive F1'],
+                    ['ROUGE-1', f"{ext_scores.get('rouge1', {}).get('fmeasure', 0):.4f}",
+                               f"{abs_scores.get('rouge1', {}).get('fmeasure', 0):.4f}"],
+                    ['ROUGE-2', f"{ext_scores.get('rouge2', {}).get('fmeasure', 0):.4f}",
+                               f"{abs_scores.get('rouge2', {}).get('fmeasure', 0):.4f}"],
+                    ['ROUGE-L', f"{ext_scores.get('rougeL', {}).get('fmeasure', 0):.4f}",
+                               f"{abs_scores.get('rougeL', {}).get('fmeasure', 0):.4f}"],
+                    ['Rata-rata', f"{ext_avg:.4f}", f"{abs_avg:.4f}"]
+                ]
+                
+                table = Table(table_data, colWidths=[1.5*inch, 1.5*inch, 1.5*inch])
+                table.setStyle(TableStyle([
+                    ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#2d3748')),
+                    ('TEXTCOLOR', (0, 0), (-1, 0), colors.whitesmoke),
+                    ('ALIGN', (0, 0), (-1, -1), 'CENTER'),
+                    ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+                    ('FONTSIZE', (0, 0), (-1, 0), 10),
+                    ('BOTTOMPADDING', (0, 0), (-1, 0), 8),
+                    ('GRID', (0, 0), (-1, -1), 1, colors.HexColor('#cccccc')),
+                    ('FONTSIZE', (0, 1), (-1, -1), 9),
+                ]))
+                
+                content.append(table)
+                content.append(Spacer(1, 0.1*inch))
+                
+                best = "Extractive" if ext_avg >= abs_avg else "Abstractive"
+                content.append(Paragraph(f"Best Method: {best} (F1 avg: {max(ext_avg, abs_avg):.4f})", body_style))
+        
+        # Build PDF
+        doc.build(content)
+        pdf_buffer.seek(0)
+        return pdf_buffer
+    
+    except Exception as e:
+        logger.error("Error generating PDF: %s", traceback.format_exc())
+        raise
 # =============================================================================
 
 @app.route("/")
@@ -78,7 +227,7 @@ def index():
 
 @app.route("/api/upload", methods=["POST"])
 def upload_file():
-    """Upload and validate a CSV/JSON dataset file."""
+    """Upload and extract text from Word or PDF document."""
     try:
         if "file" not in request.files:
             return jsonify({"error": "No file provided"}), 400
@@ -88,39 +237,43 @@ def upload_file():
             return jsonify({"error": "No file selected"}), 400
 
         if not allowed_file(file.filename):
-            return jsonify({"error": "File type not allowed. Use CSV or JSON."}), 400
+            return jsonify({"error": "File type not allowed. Use Word (.docx) or PDF."}), 400
 
         ext = file.filename.rsplit(".", 1)[1].lower()
         filepath = os.path.join(app.config["UPLOAD_FOLDER"], f"upload.{ext}")
         file.save(filepath)
 
-        if ext == "csv":
-            df = pd.read_csv(filepath)
-        else:
-            df = pd.read_json(filepath)
+        # Extract text from document
+        text_content = ""
+        if ext == "docx":
+            try:
+                from docx import Document
+                doc = Document(filepath)
+                text_content = "\n".join([para.text for para in doc.paragraphs if para.text.strip()])
+            except ImportError as e:
+                return jsonify({"error": "python-docx library not installed"}), 500
+            except Exception as e:
+                return jsonify({"error": f"Error reading Word file: {str(e)}"}), 400
+        elif ext == "pdf":
+            try:
+                import PyPDF2
+                with open(filepath, "rb") as pdf_file:
+                    pdf_reader = PyPDF2.PdfReader(pdf_file)
+                    for page in pdf_reader.pages:
+                        text_content += page.extract_text() + "\n"
+            except ImportError as e:
+                return jsonify({"error": "PyPDF2 library not installed"}), 500
+            except Exception as e:
+                return jsonify({"error": f"Error reading PDF file: {str(e)}"}), 400
 
-        # Validate columns
-        text_col = config.TEXT_COLUMN
-        summary_col = config.SUMMARY_COLUMN
+        if not text_content.strip():
+            return jsonify({"error": "No text content found in document"}), 400
 
-        if text_col not in df.columns:
-            return jsonify({"error": f"Column '{text_col}' not found. Available: {list(df.columns)}"}), 400
-        if summary_col not in df.columns:
-            return jsonify({"error": f"Column '{summary_col}' not found. Available: {list(df.columns)}"}), 400
-
-        # Clean
-        df = df.dropna(subset=[text_col, summary_col])
-        df = df[df[text_col].str.strip().astype(bool)]
-        df = df[df[summary_col].str.strip().astype(bool)]
-
-        if len(df) == 0:
-            return jsonify({"error": "Dataset is empty after cleaning"}), 400
-
-        texts = df[text_col].tolist()
-        summaries = df[summary_col].tolist()
+        texts = [text_content.strip()]
+        summaries = []
 
         avg_text_len = sum(len(t) for t in texts) / len(texts)
-        avg_summary_len = sum(len(s) for s in summaries) / len(summaries)
+        avg_summary_len = sum(len(s) for s in summaries) / len(summaries) if summaries else 0
 
         return jsonify({
             "success": True,
@@ -546,6 +699,41 @@ def process_single_text():
     except Exception as e:
         logger.error("Process text error: %s", traceback.format_exc())
         return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/export-pdf", methods=["POST"])
+def export_pdf():
+    """Export summarization results as PDF."""
+    try:
+        data = request.get_json()
+        if not data:
+            return jsonify({"error": "No data provided"}), 400
+        
+        doc_name = data.get("doc_name", "Hasil_Summarization")
+        extractive = data.get("extractive", "")
+        abstractive = data.get("abstractive", "")
+        eval_data = data.get("evaluation", None)
+        
+        # Validate inputs
+        if not isinstance(extractive, str):
+            extractive = str(extractive)
+        if not isinstance(abstractive, str):
+            abstractive = str(abstractive)
+        
+        # Generate PDF
+        pdf_buffer = generate_summary_pdf(doc_name, extractive, abstractive, eval_data)
+        
+        # Return PDF file
+        return send_file(
+            pdf_buffer,
+            mimetype="application/pdf",
+            as_attachment=True,
+            download_name=f"{doc_name.replace(' ', '_')}_summarization.pdf"
+        )
+    
+    except Exception as e:
+        logger.error("Export PDF error: %s", traceback.format_exc())
+        return jsonify({"error": f"PDF generation failed: {str(e)}"}), 500
 
 
 if __name__ == "__main__":

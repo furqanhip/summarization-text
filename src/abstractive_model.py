@@ -171,9 +171,19 @@ class AbstractiveSummarizer:
 
         logger.info("Loading model and tokenizer: %s", self.model_name)
 
+        # Set cache directory for HuggingFace models
+        cache_dir = os.path.expanduser("~/.cache/huggingface/hub")
+        os.makedirs(cache_dir, exist_ok=True)
+
         try:
-            self.tokenizer = AutoTokenizer.from_pretrained(self.model_name)
-            self.model = AutoModelForSeq2SeqLM.from_pretrained(self.model_name)
+            self.tokenizer = AutoTokenizer.from_pretrained(
+                self.model_name, 
+                cache_dir=cache_dir
+            )
+            self.model = AutoModelForSeq2SeqLM.from_pretrained(
+                self.model_name,
+                cache_dir=cache_dir
+            )
             self.model.to(self.device)
 
             logger.info(
