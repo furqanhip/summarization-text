@@ -19,6 +19,7 @@ if __name__ == "__main__":
     sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import config
+from src.preprocessor import TextPreprocessor
 
 logger = logging.getLogger(__name__)
 
@@ -331,6 +332,11 @@ class AbstractiveSummarizer:
     def summarize(self, text: str) -> str:
         """
         Generate an abstractive summary for a single document.
+        
+        Uses hierarchical summarization for long documents:
+        1. Split document into chunks
+        2. Summarize each chunk
+        3. Combine chunk summaries and create final summary
 
         Args:
             text: Raw input text string.
@@ -350,11 +356,82 @@ class AbstractiveSummarizer:
             logger.warning("Empty input text. Returning empty summary.")
             return ""
 
-        # Add task prefix for raw mT5 models (not needed for fine-tuned XLSum)
+        # Clean academic document - remove daftar pustaka, daftar isi, sampul, etc.
+        preprocessor = TextPreprocessor()
+        cleaned_text = preprocessor.clean_for_abstractive(text)
+
+        # Check if document is long enough to need chunking
+        # Estimate tokens (roughly 1 token per 4 characters for Indonesian)
+        estimated_tokens = len(cleaned_text) // 4
+        
+        if estimated_tokens > self.max_source_length:
+            # Use hierarchical summarization for long documents
+            logger.info("Long document detected (%d est. tokens). Using hierarchical summarization.", estimated_tokens)
+            return self._hierarchical_summarize(cleaned_text)
+        else:
+            # Short document - direct summarization
+            return self._direct_summarize(cleaned_text)
+
+    def _chunk_document(self, text: str, chunk_size: int = 800, overlap: int = 100) -> List[str]:
+        """
+        Split document into overlapping chunks for processing.
+        
+        Args:
+            text: Cleaned document text.
+            chunk_size: Target size per chunk in tokens (estimated by chars/4).
+            overlap: Number of tokens to overlap between chunks.
+            
+        Returns:
+            List of text chunks.
+        """
+        # Convert to character-based chunking (approx 4 chars per token)
+        char_chunk_size = chunk_size * 4
+        char_overlap = overlap * 4
+        
+        # Split by sentences first to avoid cutting mid-sentence
+        sentences = text.replace('?', '.').replace('!', '.').split('.')
+        sentences = [s.strip() + '.' for s in sentences if s.strip()]
+        
+        chunks = []
+        current_chunk = []
+        current_length = 0
+        
+        for sentence in sentences:
+            sentence_len = len(sentence)
+            
+            if current_length + sentence_len > char_chunk_size and current_chunk:
+                # Save current chunk
+                chunks.append(' '.join(current_chunk))
+                
+                # Start new chunk with overlap (keep last few sentences)
+                overlap_text = ' '.join(current_chunk[-2:]) if len(current_chunk) >= 2 else ''
+                current_chunk = [overlap_text] if overlap_text else []
+                current_length = len(overlap_text)
+            
+            current_chunk.append(sentence)
+            current_length += sentence_len
+        
+        # Add remaining sentences
+        if current_chunk:
+            chunks.append(' '.join(current_chunk))
+        
+        logger.info("Document split into %d chunks", len(chunks))
+        return chunks
+
+    def _direct_summarize(self, text: str) -> str:
+        """
+        Direct summarization for short texts.
+        
+        Args:
+            text: Cleaned input text.
+            
+        Returns:
+            Generated summary.
+        """
+        # Add task prefix for raw mT5 models
         if "mt5" in self.model_name.lower() and "xlsum" not in self.model_name.lower():
             text = "summarize: " + text
 
-        # Tokenize
         inputs = self.tokenizer(
             text,
             max_length=self.max_source_length,
@@ -363,23 +440,97 @@ class AbstractiveSummarizer:
             return_tensors="pt",
         ).to(self.device)
 
-        # Generate
         self.model.eval()
         with torch.no_grad():
             generated_ids = self.model.generate(
                 input_ids=inputs["input_ids"],
                 attention_mask=inputs["attention_mask"],
                 max_length=self.max_target_length,
+                min_length=getattr(config, 'MIN_TARGET_LENGTH', 50),
                 num_beams=self.num_beams,
                 early_stopping=True,
                 no_repeat_ngram_size=3,
+                length_penalty=1.5,
             )
 
-        # Decode
         summary = self.tokenizer.decode(generated_ids[0], skip_special_tokens=True)
-
-        logger.debug("Generated summary length: %d characters", len(summary))
         return summary
+
+    def _hierarchical_summarize(self, text: str) -> str:
+        """
+        Hierarchical summarization for long documents.
+        
+        Process:
+        1. Split document into chunks
+        2. Summarize each chunk
+        3. Combine chunk summaries (OPTIMIZED: skip final re-summarization)
+        
+        Args:
+            text: Cleaned document text.
+            
+        Returns:
+            Final comprehensive summary.
+        """
+        # Step 1: Chunk the document (OPTIMIZED: larger chunks = fewer iterations)
+        chunks = self._chunk_document(text, chunk_size=1500, overlap=50)
+        
+        if len(chunks) == 1:
+            return self._direct_summarize(chunks[0])
+        
+        # Step 2: Summarize each chunk
+        chunk_summaries = []
+        
+        # Use longer summaries per chunk since we skip final summarization
+        chunk_max_length = min(150, self.max_target_length)
+        chunk_min_length = min(40, getattr(config, 'MIN_TARGET_LENGTH', 50))
+        
+        logger.info("Summarizing %d chunks (optimized mode)...", len(chunks))
+        
+        for i, chunk in enumerate(chunks):
+            if not chunk.strip():
+                continue
+                
+            # Add task prefix for raw mT5 models
+            chunk_input = chunk
+            if "mt5" in self.model_name.lower() and "xlsum" not in self.model_name.lower():
+                chunk_input = "summarize: " + chunk
+            
+            inputs = self.tokenizer(
+                chunk_input,
+                max_length=self.max_source_length,
+                padding="max_length",
+                truncation=True,
+                return_tensors="pt",
+            ).to(self.device)
+
+            self.model.eval()
+            with torch.no_grad():
+                generated_ids = self.model.generate(
+                    input_ids=inputs["input_ids"],
+                    attention_mask=inputs["attention_mask"],
+                    max_length=chunk_max_length,
+                    min_length=chunk_min_length,
+                    num_beams=self.num_beams,
+                    early_stopping=True,
+                    no_repeat_ngram_size=3,
+                    length_penalty=1.2,
+                )
+
+            chunk_summary = self.tokenizer.decode(generated_ids[0], skip_special_tokens=True)
+            if chunk_summary.strip():
+                chunk_summaries.append(chunk_summary)
+            
+            logger.debug("Chunk %d/%d summarized: %d chars", i+1, len(chunks), len(chunk_summary))
+        
+        if not chunk_summaries:
+            logger.warning("No chunk summaries generated. Falling back to direct summarization.")
+            return self._direct_summarize(text[:self.max_source_length * 4])
+        
+        # Step 3: Combine chunk summaries (OPTIMIZED: return directly, skip re-summarization)
+        combined_summary = " ".join(chunk_summaries)
+        logger.info("Combined %d chunk summaries (%d chars) - returning directly", len(chunk_summaries), len(combined_summary))
+        
+        return combined_summary
 
     def batch_summarize(self, texts: List[str]) -> List[str]:
         """

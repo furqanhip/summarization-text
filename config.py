@@ -53,8 +53,9 @@ TFIDF_MAX_FEATURES = 5000  # Maximum number of TF-IDF features
 #   - "google/mt5-small" (raw pre-trained, needs fine-tuning first)
 #   - "LazarusNLP/IndoNanoT5-base" (Indonesian T5)
 ABSTRACTIVE_MODEL_NAME = "csebuetnlp/mT5_multilingual_XLSum"
-MAX_SOURCE_LENGTH = 512  # Max tokens for input text (tokenizer)
-MAX_TARGET_LENGTH = 128  # Max tokens for generated summary
+MAX_SOURCE_LENGTH = 1024  # Max tokens for input text (tokenizer) - increased to capture more document content
+MAX_TARGET_LENGTH = 256  # Max tokens for generated summary
+MIN_TARGET_LENGTH = 50   # Min tokens for generated summary (prevents too short output)
 NUM_BEAMS = 4  # Number of beams for beam search decoding
 BATCH_SIZE = 4  # Batch size for training and inference
 NUM_EPOCHS = 3  # Number of fine-tuning epochs

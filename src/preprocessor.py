@@ -136,15 +136,82 @@ class TextPreprocessor:
         # Remove HTML tags
         text = re.sub(r"<[^>]+>", " ", text)
 
-        # Remove numbers with special chars (e.g., reference numbers)
+        # Remove reference numbers in brackets (e.g., [1], [23])
         text = re.sub(r"\[\d+\]", " ", text)
 
-        # Remove special characters but preserve sentence-ending punctuation
-        # Keep letters, spaces, and sentence-ending punctuation
-        text = re.sub(r"[^a-zA-Z\s.?!]", " ", text)
+        # Remove special characters but preserve letters, numbers, and sentence-ending punctuation
+        text = re.sub(r"[^a-zA-Z0-9\s.?!]", " ", text)
 
         # Remove extra whitespace
         text = re.sub(r"\s+", " ", text).strip()
+
+        return text
+
+    def clean_for_abstractive(self, text: str) -> str:
+        """
+        Clean academic document text for abstractive summarization.
+        
+        Removes non-essential sections like table of contents, bibliography,
+        cover page elements, and extracts the main content.
+
+        Args:
+            text: Raw input text from academic document.
+
+        Returns:
+            Cleaned text with main academic content preserved.
+        """
+        if not text:
+            return ""
+
+        # Remove common cover page elements
+        cover_patterns = [
+            r"(?i)halaman\s+judul.*?(?=\n\n|\bab\b|\bpendahuluan\b)",
+            r"(?i)lembar\s+pengesahan.*?(?=\n\n|\bab\b|\bpendahuluan\b)",
+            r"(?i)kata\s+pengantar.*?(?=\n\n|\bab\b|\bpendahuluan\b)",
+            r"(?i)motto.*?(?=\n\n|\bab\b)",
+            r"(?i)persembahan.*?(?=\n\n|\bab\b)",
+        ]
+        for pattern in cover_patterns:
+            text = re.sub(pattern, " ", text, flags=re.DOTALL)
+
+        # Remove table of contents (daftar isi)
+        text = re.sub(
+            r"(?i)daftar\s+isi.*?(?=\bab\b|\bpendahuluan\b|\blatar\s+belakang\b)",
+            " ",
+            text,
+            flags=re.DOTALL
+        )
+
+        # Remove list of figures/tables
+        text = re.sub(
+            r"(?i)daftar\s+(gambar|tabel|lampiran).*?(?=\bab\b|\bpendahuluan\b)",
+            " ",
+            text,
+            flags=re.DOTALL
+        )
+
+        # Remove bibliography/references section
+        text = re.sub(
+            r"(?i)(daftar\s+pustaka|referensi|references|bibliography).*$",
+            " ",
+            text,
+            flags=re.DOTALL
+        )
+
+        # Remove appendix/lampiran
+        text = re.sub(
+            r"(?i)(lampiran|appendix)\s*[:\-]?.*$",
+            " ",
+            text,
+            flags=re.DOTALL
+        )
+
+        # Remove page numbers and headers/footers patterns
+        text = re.sub(r"(?m)^\s*\d+\s*$", " ", text)  # Standalone page numbers
+        text = re.sub(r"(?m)^\s*(halaman|page)\s*\d+\s*$", " ", text, flags=re.IGNORECASE)
+
+        # Now apply standard cleaning
+        text = self.clean_text(self.case_folding(text))
 
         return text
 
